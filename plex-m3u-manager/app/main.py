@@ -1,6 +1,10 @@
 from __future__ import annotations
 
+import logging
 import re
+import threading
+from contextlib import asynccontextmanager
+from datetime import datetime
 from math import ceil
 from pathlib import Path
 from urllib.parse import unquote, urlencode
@@ -18,7 +22,7 @@ from app.m3u import filter_excluded, looks_like_m3u, parse_m3u
 from app.storage import delete_within_root, get_space_info, human_bytes, list_media_files
 from app.tmdb import Tmdb
 
-app = FastAPI(title="Home Assistant M3U Plex Manager")
+_log = logging.getLogger(__name__)
 
 CONFIG = load_config()
 MOVIES_PATH = Path(CONFIG.movies_path)
@@ -38,6 +42,55 @@ templates = Jinja2Templates(directory=str(Path(__file__).parent / "templates"))
 _STATUS_LABEL = {"queued": "Em fila", "running": "A descarregar", "completed": "Concluído", "failed": "Falhou", "cancelled": "Cancelado", "skipped": "Já existe"}
 _ALIAS_REFRESH = {"running": False, "checked": 0, "updated": 0, "misses": 0, "error": ""}
 _TOP_FETCH: dict[str, object] = {"running": False, "kind": "", "done": 0, "total": 0, "error": ""}
+_AUTO_IMPORT: dict[str, object] = {"last": "", "entries": 0, "error": ""}
+_AUTO_IMPORT_STOP = threading.Event()
+
+
+class PlaylistError(Exception):
+    """The configured URL did not return a usable M3U playlist."""
+
+
+def _import_catalog() -> int:
+    """Download the configured playlist and replace the catalog. Returns the number of entries."""
+    response = httpx.get(
+        CONFIG.m3u_url, timeout=120, follow_redirects=True,
+        headers={"User-Agent": CONFIG.user_agent},
+    )
+    response.raise_for_status()
+    if not looks_like_m3u(response.text):
+        raise PlaylistError(
+            "The configured URL did not return an M3U playlist (the provider may have rejected the request). Check the URL and that the provider allows this client."
+        )
+    entries = filter_excluded(parse_m3u(response.text), CONFIG.exclude_patterns)
+    CATALOG.replace_entries(entries)
+    return len(entries)
+
+
+def _auto_import_loop(interval_hours: int) -> None:
+    # Wait first: the catalog persists across restarts, so there is no need to
+    # hit the provider immediately on every add-on start.
+    while not _AUTO_IMPORT_STOP.wait(interval_hours * 3600):
+        try:
+            count = _import_catalog()
+            _AUTO_IMPORT.update({"last": datetime.now().strftime("%Y-%m-%d %H:%M"), "entries": count, "error": ""})
+            _log.info("Automatic import finished: %d entries", count)
+            # replace_entries() wipes the TMDB search aliases; rebuild them.
+            if TMDB and not _ALIAS_REFRESH.get("running"):
+                _run_alias_refresh()
+        except Exception as exc:  # noqa: BLE001 - keep the scheduler alive and surface the error in the UI
+            _AUTO_IMPORT.update({"last": datetime.now().strftime("%Y-%m-%d %H:%M"), "error": str(exc)})
+            _log.warning("Automatic import failed: %s", exc)
+
+
+@asynccontextmanager
+async def _lifespan(_app: FastAPI):
+    if CONFIG.m3u_url and CONFIG.auto_import_hours > 0:
+        threading.Thread(target=_auto_import_loop, args=(CONFIG.auto_import_hours,), daemon=True).start()
+    yield
+    _AUTO_IMPORT_STOP.set()
+
+
+app = FastAPI(title="Home Assistant M3U Plex Manager", lifespan=_lifespan)
 
 
 def _refresh_tmdb_aliases(catalog: Catalog, tmdb: Tmdb | None, limit: int | None = None) -> dict[str, int]:
@@ -90,6 +143,7 @@ def index(request: Request):
         counts=counts, total=sum(counts.values()),
         categories=CATALOG.categories(), active_jobs=_active_jobs(),
         masked_url=CONFIG.masked_m3u_url(), tmdb_enabled=bool(TMDB), alias_refresh=_ALIAS_REFRESH,
+        auto_import=_AUTO_IMPORT, auto_import_hours=CONFIG.auto_import_hours,
         refresh=1 if _ALIAS_REFRESH.get("running") else 0,
     )
 
@@ -98,18 +152,10 @@ def index(request: Request):
 def import_url():
     if not CONFIG.m3u_url:
         raise HTTPException(status_code=400, detail="M3U URL is not configured in add-on options")
-    response = httpx.get(
-        CONFIG.m3u_url, timeout=120, follow_redirects=True,
-        headers={"User-Agent": CONFIG.user_agent},
-    )
-    response.raise_for_status()
-    if not looks_like_m3u(response.text):
-        raise HTTPException(
-            status_code=502,
-            detail="The configured URL did not return an M3U playlist (the provider may have rejected the request). Check the URL and that the provider allows this client.",
-        )
-    entries = filter_excluded(parse_m3u(response.text), CONFIG.exclude_patterns)
-    CATALOG.replace_entries(entries)
+    try:
+        _import_catalog()
+    except PlaylistError as exc:
+        raise HTTPException(status_code=502, detail=str(exc)) from exc
     return RedirectResponse("browse?type=movie", status_code=303)
 
 

@@ -32,3 +32,12 @@ def test_app_config_masks_secret_playlist_url():
     cfg = AppConfig(m3u_url="http://host/get.php?username=demo&token=secret", movies_path="/m", series_path="/s")
 
     assert cfg.masked_m3u_url() == "http://host/get.php?username=MASKED&token=MASKED"
+
+
+def test_auto_import_hours_defaults_to_daily_and_reads_option(tmp_path, monkeypatch):
+    monkeypatch.delenv("AUTO_IMPORT_HOURS", raising=False)
+    assert load_config(tmp_path / "missing.json").auto_import_hours == 24
+
+    options = tmp_path / "options.json"
+    options.write_text(json.dumps({"auto_import_hours": 0}))
+    assert load_config(options).auto_import_hours == 0

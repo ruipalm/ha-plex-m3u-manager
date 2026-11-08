@@ -28,6 +28,10 @@
 <h2>Atualizar catálogo</h2>
 <div class="tile" style="display:block">
   <p class="muted">Fonte: <span class="chip">{{ masked_url or 'não configurado' }}</span></p>
+  {% if auto_import_hours %}
+    <p class="muted">Importação automática a cada {{ auto_import_hours }} h{% if auto_import.last %} · última: {{ auto_import.last }}{% if not auto_import.error %} ({{ auto_import.entries }} entradas){% endif %}{% endif %}</p>
+    {% if auto_import.error %}<p class="status failed">{{ auto_import.error }}</p>{% endif %}
+  {% endif %}
   <form method="post" action="import-url"><button class="btn" {{ 'disabled' if not masked_url }}>↻ Reimportar lista</button></form>
 </div>
 

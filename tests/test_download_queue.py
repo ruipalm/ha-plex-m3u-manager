@@ -351,3 +351,84 @@ async def test_download_queue_skips_duplicate_destination(tmp_path, monkeypatch)
     assert queue.get(job.id).status == "skipped"
     assert queue.get(job.id).downloaded_bytes == existing.stat().st_size
     assert "Já existe" in queue.get(job.id).error
+
+
+@pytest.mark.asyncio
+async def test_paused_running_download_keeps_partial_and_resumes_with_range(tmp_path, monkeypatch):
+    gate = asyncio.Event()
+    proceed = asyncio.Event()
+    ranges = []
+
+    class SlowResponse(FakeResponse):
+        async def aiter_bytes(self):
+            yield b"first"
+            gate.set()
+            await proceed.wait()
+            yield b"second"
+
+    class PausableClient:
+        def __init__(self, *a, **k):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *a):
+            return None
+
+        def stream(self, method, url, headers=None):
+            ranges.append((headers or {}).get("Range"))
+            if headers and headers.get("Range") == "bytes=5-":
+                return FakeResponse([b"second"], 206, {"content-range": "bytes 5-10/11"})
+            return SlowResponse([], 200, {"content-length": "11"})
+
+    monkeypatch.setattr(httpx, "AsyncClient", PausableClient)
+    queue = DownloadQueue(tmp_path / "movies", tmp_path / "series", history_path=tmp_path / "h.sqlite")
+    job = queue.enqueue(MediaEntry(title="Paused", url="http://example.test/p.ts", kind="movie"))
+
+    task = asyncio.create_task(queue.run_job(job.id))
+    await gate.wait()
+    assert queue.pause(job.id) is True
+    proceed.set()
+    await task
+
+    assert queue.get(job.id).status == "paused"
+    assert queue.get(job.id).downloaded_bytes == 5
+    assert (tmp_path / "movies" / ".downloads" / "Paused.ts.part").read_bytes() == b"first"
+
+    # Paused state survives an add-on restart (not turned into "failed").
+    restarted = DownloadQueue(tmp_path / "movies", tmp_path / "series", history_path=tmp_path / "h.sqlite")
+    assert restarted.get(job.id).status == "paused"
+
+    assert queue.resume(job.id) is True
+    await queue.run_job(job.id)
+
+    assert queue.get(job.id).status == "completed"
+    assert ranges == [None, "bytes=5-"]
+    assert (tmp_path / "movies" / "Paused.ts").read_bytes() == b"firstsecond"
+
+
+@pytest.mark.asyncio
+async def test_paused_queued_download_does_not_start_until_resumed(tmp_path, monkeypatch):
+    monkeypatch.setattr(httpx, "AsyncClient", FakeClient)
+    queue = DownloadQueue(tmp_path / "movies", tmp_path / "series")
+    job = queue.enqueue(MediaEntry(title="Waiting", url="http://example.test/w.ts", kind="movie"))
+
+    assert queue.pause(job.id) is True
+    await queue.run_job(job.id)
+    assert queue.get(job.id).status == "paused"
+    assert not (tmp_path / "movies" / "Waiting.ts").exists()
+
+    assert queue.resume(job.id) is True
+    await queue.run_job(job.id)
+    assert queue.get(job.id).status == "completed"
+
+
+def test_paused_download_can_be_cancelled_and_not_resumed_twice(tmp_path):
+    queue = DownloadQueue(tmp_path / "movies", tmp_path / "series")
+    job = queue.enqueue(MediaEntry(title="X", url="http://example.test/x.ts", kind="movie"))
+    assert queue.resume(job.id) is False  # not paused
+    queue.pause(job.id)
+    assert queue.cancel(job.id) is True
+    assert queue.get(job.id).status == "cancelled"
+    assert queue.pause(job.id) is False

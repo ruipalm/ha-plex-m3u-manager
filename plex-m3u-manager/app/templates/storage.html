@@ -12,16 +12,18 @@
 </div>
 
 {% for s in sections %}
-<h2>{{ s.label }}</h2>
+{% set si = loop.index0 %}
+<h2 id="s{{ si }}" style="scroll-margin-top:5rem">{{ s.label }}</h2>
 {% if s.files %}
 <div class="joblist">
   {% for f in s.files %}
-  <div class="job" style="display:flex; justify-content:space-between; align-items:center; gap:1rem">
+  <div class="job" id="s{{ si }}-{{ loop.index0 }}" style="scroll-margin-top:5rem; display:flex; justify-content:space-between; align-items:center; gap:1rem">
     <code style="overflow-wrap:anywhere">{{ f.relative_path }}</code>
     <span class="muted" style="white-space:nowrap">{{ f.size_human }}</span>
     <form method="post" action="delete" onsubmit="return confirm('Apagar este ficheiro?')">
       <input type="hidden" name="root" value="{{ s.label }}">
       <input type="hidden" name="path" value="{{ f.relative_path }}">
+      <input type="hidden" name="anchor" value="{{ 's%d-%d' % (si, loop.index0 - 1) if loop.index0 else 's%d' % si }}">
       <button class="btn small ghost" type="submit">🗑</button>
     </form>
   </div>

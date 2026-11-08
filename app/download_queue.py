@@ -40,6 +40,10 @@ class _CancelledDownload(Exception):
     pass
 
 
+class _PausedDownload(Exception):
+    pass
+
+
 @dataclass
 class DownloadJob:
     id: str
@@ -50,6 +54,7 @@ class DownloadJob:
     downloaded_bytes: int = 0
     error: str = ""
     cancel_requested: bool = False
+    pause_requested: bool = False
 
 
 class DownloadQueue:
@@ -242,9 +247,33 @@ class DownloadQueue:
         if job is None or job.status in ("completed", "failed", "cancelled", "skipped"):
             return False
         job.cancel_requested = True
-        if job.status == "queued":
+        if job.status in ("queued", "paused"):
             job.status = "cancelled"
             job.error = ""
+        self._persist_job(job)
+        return True
+
+    def pause(self, job_id: str) -> bool:
+        """Pause a queued or running job; a running one stops at the next chunk
+        and keeps its .part file so it can resume later."""
+        job = self._jobs.get(job_id)
+        if job is None or job.status not in ("queued", "running"):
+            return False
+        if job.status == "queued":
+            job.status = "paused"
+            self._persist_job(job)
+        else:
+            job.pause_requested = True
+        return True
+
+    def resume(self, job_id: str) -> bool:
+        """Put a paused job back in the queue. Caller must schedule run_job."""
+        job = self._jobs.get(job_id)
+        if job is None or job.status != "paused":
+            return False
+        job.status = "queued"
+        job.pause_requested = False
+        job.error = ""
         self._persist_job(job)
         return True
 
@@ -264,6 +293,10 @@ class DownloadQueue:
             job.status = "cancelled"
             job.error = ""
             self._persist_job(job)
+            return
+        # Paused while waiting in the queue, or a stale duplicate task after a
+        # resume: only a queued job may start.
+        if job.status != "queued":
             return
         if not job.entry.url.lower().startswith(("http://", "https://")):
             job.status = "failed"
@@ -295,9 +328,11 @@ class DownloadQueue:
                 resume_from = temp.stat().st_size if temp.exists() else 0
                 job.downloaded_bytes = resume_from
                 self._persist_job(job)
+                if job.pause_requested:
+                    raise _PausedDownload()
                 try:
                     await self._stream_once(job, temp, resume_from, timeout)
-                except _CancelledDownload:
+                except (_CancelledDownload, _PausedDownload):
                     raise
                 except _RETRYABLE as exc:
                     if attempt >= self.max_retries:
@@ -321,6 +356,12 @@ class DownloadQueue:
         except _CancelledDownload:
             job.status = "cancelled"
             job.error = ""
+            self._persist_job(job)
+        except _PausedDownload:
+            job.status = "paused"
+            job.pause_requested = False
+            job.error = ""
+            job.downloaded_bytes = temp.stat().st_size if temp.exists() else 0
             self._persist_job(job)
         except Exception as exc:  # noqa: BLE001 - surface any failure in the UI
             job.status = "failed"
@@ -351,6 +392,8 @@ class DownloadQueue:
                     while True:
                         if job.cancel_requested:
                             raise _CancelledDownload()
+                        if job.pause_requested:
+                            raise _PausedDownload()
                         # Hard stall watchdog: independent of httpx's own timeout,
                         # so a half-open/stalled connection can't hang the job.
                         try:
@@ -359,6 +402,8 @@ class DownloadQueue:
                             break
                         if job.cancel_requested:
                             raise _CancelledDownload()
+                        if job.pause_requested:
+                            raise _PausedDownload()
                         # Write off the event loop so a slow SMB share can't block it.
                         try:
                             await asyncio.to_thread(fh.write, chunk)

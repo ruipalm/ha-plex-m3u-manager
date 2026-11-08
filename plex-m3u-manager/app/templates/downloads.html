@@ -12,6 +12,17 @@
       <div style="display:flex; gap:.5rem; align-items:center">
         <span class="status {{ j.status }}">{{ j.status_label }}</span>
         {% if j.status in ['queued', 'running'] %}
+        <form method="post" action="downloads/pause">
+          <input type="hidden" name="job_id" value="{{ j.id }}">
+          <button class="btn small ghost" type="submit">Pausar</button>
+        </form>
+        {% elif j.status == 'paused' %}
+        <form method="post" action="downloads/resume">
+          <input type="hidden" name="job_id" value="{{ j.id }}">
+          <button class="btn small ghost" type="submit">Continuar</button>
+        </form>
+        {% endif %}
+        {% if j.status in ['queued', 'running', 'paused'] %}
         <form method="post" action="downloads/cancel">
           <input type="hidden" name="job_id" value="{{ j.id }}">
           <button class="btn small ghost" type="submit">Cancelar</button>
@@ -19,7 +30,7 @@
         {% endif %}
       </div>
     </div>
-    {% if j.status == 'running' %}
+    {% if j.status in ['running', 'paused'] %}
       <div class="progress" style="margin:.5rem 0"><span style="width: {{ j.percent }}%"></span></div>
     {% endif %}
     <div class="muted" style="font-size:.8rem">

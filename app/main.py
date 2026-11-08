@@ -39,7 +39,7 @@ TMDB = Tmdb(CONFIG.tmdb_api_key, Path(CONFIG.cache_dir) / "tmdb", CONFIG.tmdb_la
 
 templates = Jinja2Templates(directory=str(Path(__file__).parent / "templates"))
 
-_STATUS_LABEL = {"queued": "Em fila", "running": "A descarregar", "completed": "Concluído", "failed": "Falhou", "cancelled": "Cancelado", "skipped": "Já existe"}
+_STATUS_LABEL = {"queued": "Em fila", "running": "A descarregar", "completed": "Concluído", "failed": "Falhou", "cancelled": "Cancelado", "skipped": "Já existe", "paused": "Em pausa"}
 _ALIAS_REFRESH = {"running": False, "checked": 0, "updated": 0, "misses": 0, "error": ""}
 _TOP_FETCH: dict[str, object] = {"running": False, "kind": "", "done": 0, "total": 0, "error": ""}
 _AUTO_IMPORT: dict[str, object] = {"last": "", "entries": 0, "error": ""}
@@ -379,6 +379,19 @@ def enqueue_season_download(background_tasks: BackgroundTasks, series_title: str
     return RedirectResponse("../downloads", status_code=303)
 
 
+@app.post("/downloads/pause")
+def pause_download(job_id: str = Form(...)):
+    DOWNLOADS.pause(job_id)
+    return RedirectResponse("../downloads", status_code=303)
+
+
+@app.post("/downloads/resume")
+def resume_download(background_tasks: BackgroundTasks, job_id: str = Form(...)):
+    if DOWNLOADS.resume(job_id):
+        background_tasks.add_task(DOWNLOADS.run_job, job_id)
+    return RedirectResponse("../downloads", status_code=303)
+
+
 @app.post("/downloads/cancel")
 def cancel_download(job_id: str = Form(...)):
     DOWNLOADS.cancel(job_id)
@@ -404,12 +417,14 @@ def storage(request: Request):
 
 
 @app.post("/delete")
-def delete_file(root: str = Form(...), path: str = Form(...)):
+def delete_file(root: str = Form(...), path: str = Form(...), anchor: str = Form("")):
     target_root = MOVIES_PATH if root == "Filmes" else SERIES_PATH if root == "Séries" else None
     if target_root is None:
         raise HTTPException(status_code=400, detail="Invalid root")
     delete_within_root(target_root, path)
-    return RedirectResponse("storage", status_code=303)
+    # Return to the row just above the deleted one so the next file stays in view.
+    fragment = f"#{anchor}" if re.fullmatch(r"s\d+(-\d+)?", anchor) else ""
+    return RedirectResponse(f"storage{fragment}", status_code=303)
 
 
 # -- debug ------------------------------------------------------------------

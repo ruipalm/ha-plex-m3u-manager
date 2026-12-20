@@ -5,7 +5,7 @@ import re
 from app.models import MediaEntry
 
 _ATTR_RE = re.compile(r'([\w-]+)="([^"]*)"')
-_EPISODE_RE = re.compile(r"(?P<series>.+?)[ ._\-]+S(?P<season>\d{1,2})E(?P<episode>\d{1,3})\b", re.IGNORECASE)
+_EPISODE_RE = re.compile(r"(?P<series>.+?)[ ._\-]+S(?P<season>\d{1,2}) ?E(?P<episode>\d{1,3})\b", re.IGNORECASE)
 _YEAR_RE = re.compile(r"\((19|20)\d{2}\)")
 
 

@@ -72,3 +72,10 @@ def test_parser_uses_fallback_display_name_when_tvg_name_missing():
     entry = parse_m3u(text)[0]
 
     assert entry.title == "Fallback Name"
+
+
+def test_episode_code_with_space_between_season_and_episode_is_series():
+    entry = classify_entry({"tvg-name": "Terra e Paixão S01 E23", "group-title": "Telenovelas"},
+                           "Terra e Paixão S01 E23", "http://example.test/1.ts")
+    assert entry.kind == "series"
+    assert (entry.series_title, entry.season, entry.episode) == ("Terra e Paixão", 1, 23)

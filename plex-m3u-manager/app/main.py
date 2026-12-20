@@ -203,7 +203,7 @@ def browse(request: Request, type: str = "movie", q: str = "", group: str = "", 
     )
 
 
-_EPISODE_CODE_RE = re.compile(r"^S\d{1,2}E\d{1,3}", re.IGNORECASE)
+_EPISODE_CODE_RE = re.compile(r"^S\d{1,2} ?E\d{1,3}", re.IGNORECASE)
 _TOP_MIN_VOTES = 50     # below this → unrated bucket
 _TOP_MEAN_RATING = 7.0  # Bayesian prior (TMDB global average)
 
